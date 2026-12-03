@@ -1,4 +1,4 @@
-# tts.yml  VERSION v5: Gemini TTS voice lines -> PRIVATE repo (episodes/<ep>/tts/) + Telegram. No text or audio in public logs.
+# tts.yml  VERSION v6: Gemini TTS voice lines -> PRIVATE repo (episodes/<ep>/tts/) + Telegram. No text or audio in public logs.
 name: TTS
 
 on:
@@ -81,6 +81,17 @@ jobs:
               for k in range(f): out[end - f + k] = int(out[end - f + k] * (1 - k / f))
               return out.tobytes(), round((len(a) - end) / rate * 1000)
 
+          def unwrap(raw, rate):
+              """Gemini 3.8 returns a full WAV file (RIFF header + data chunk + trailing metadata). Keep only the declared audio."""
+              if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE": return raw, rate, False
+              off = 12; r = rate
+              while off + 8 <= len(raw):
+                  cid = raw[off:off+4]; sz = int.from_bytes(raw[off+4:off+8], "little")
+                  if cid == b"fmt " and off + 16 <= len(raw): r = int.from_bytes(raw[off+12:off+16], "little")
+                  if cid == b"data": return raw[off+8:off+8+sz], r, True
+                  off += 8 + sz + (sz & 1)
+              return raw, rate, False
+
           def write_wav(path, pcm, rate):
               with wave.open(path, "wb") as w:
                   w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm)
@@ -162,7 +173,8 @@ jobs:
                       if d and d.get("data"):
                           mt = d.get("mimeType") or d.get("mime_type") or ""
                           m = re.search(r"rate=(\d+)", mt)
-                          return base64.b64decode(d["data"]), int(m.group(1)) if m else 24000
+                          raw, rt, _ = unwrap(base64.b64decode(d["data"]), int(m.group(1)) if m else 24000)
+                          return raw, rt
               return None, 0
 
           os.makedirs(D, exist_ok=True)
@@ -171,7 +183,9 @@ jobs:
               key = f"{l['n']:02d}"; wp = f"{D}/{key}.wav"; h = hsh(l)
               if os.path.isfile(wp) and man.get(key, {}).get("h") == h:
                   with wave.open(wp) as w0: r0 = w0.getframerate(); p0 = w0.readframes(w0.getnframes())
+                  p0, r0, fixed = unwrap(p0, r0)
                   p1, c1 = trim_tail(p0, r0)
+                  if fixed and not c1: c1 = 1
                   if c1:
                       write_wav(wp, p1, r0); man[key]["sec"] = round(len(p1) / 2 / r0, 2); print(f"line {key}: trimmed old tail {c1} ms")
                   skipped += 1; continue
