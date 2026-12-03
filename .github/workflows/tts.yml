@@ -1,0 +1,177 @@
+# tts.yml  VERSION v2: Gemini TTS voice lines -> PRIVATE repo (episodes/<ep>/tts/) + Telegram. No text or audio in public logs.
+name: TTS
+
+on:
+  workflow_dispatch:
+    inputs:
+      episode:
+        description: "episode folder name in the private repo"
+        required: true
+      model:
+        description: "flash | lite | or a full model id"
+        default: "flash"
+      voice:
+        description: "Gemini voice name (empty = Kore)"
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tts-${{ inputs.episode }}
+  cancel-in-progress: false
+
+jobs:
+  tts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Get private repo (write access)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/motion-assets
+          token: ${{ secrets.ASSETS_WRITE_TOKEN }}
+          path: priv
+      - name: Make voice lines
+        working-directory: priv
+        env:
+          EP: ${{ inputs.episode }}
+          MODEL: ${{ inputs.model }}
+          VOICE: ${{ inputs.voice }}
+          GKEY: ${{ secrets.GEMINI_API_KEY }}
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set +x
+          cat > /tmp/tts.py <<'PY'
+          import os, re, sys, json, time, base64, hashlib, subprocess, wave, shutil, zipfile
+          import urllib.request, urllib.error
+
+          EP = os.environ["EP"]; MODEL = os.environ.get("MODEL") or "flash"; VOICE = os.environ.get("VOICE") or "Kore"
+          GKEY = os.environ.get("GKEY", ""); TOKEN = os.environ["TOKEN"]; CHAT = os.environ["CHAT"]
+          if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", EP): sys.exit("bad episode")
+          if not re.fullmatch(r"[A-Za-z0-9._-]{1,60}", MODEL): sys.exit("bad model")
+          if not re.fullmatch(r"[A-Za-z]{2,30}", VOICE): sys.exit("bad voice")
+          MODELS = {"flash": "gemini-3.8-flash-tts", "lite": "gemini-3.8-flash-lite-tts"}
+          MODEL_ID = MODELS.get(MODEL, MODEL)
+          D = f"episodes/{EP}/tts"
+
+          def tg(text):
+              subprocess.run(["curl", "-sS", f"https://api.telegram.org/bot{TOKEN}/sendMessage", "-d", f"chat_id={CHAT}",
+                              "--data-urlencode", f"text={text}", "-o", "/dev/null"], check=False)
+          def tg_file(method, field, path, caption, extra=()):
+              subprocess.run(["curl", "-sS", f"https://api.telegram.org/bot{TOKEN}/{method}", "-F", f"chat_id={CHAT}",
+                              "-F", f"{field}=@{path}", "-F", f"caption={caption}", *extra, "-o", "/dev/null"], check=False)
+
+          if not GKEY:
+              tg("❌ سکرت GEMINI_API_KEY توی GitHub (ریپوی Motion ← Settings ← Secrets ← Actions) ساخته نشده."); sys.exit(1)
+          sp = f"{D}/script.txt"
+          if not os.path.isfile(sp):
+              tg(f"❌ متن این قسمت پیدا نشد ({sp}). /tts {EP} را همراه متن بفرست."); sys.exit(1)
+
+          LINE = re.compile(r"^\s*(?:[0-9\u06f0-\u06f9]+\s*[.)\-:]\s*)?(?:\(([^)]*)\)\s*)?(.+?)\s*$")
+          lines = []
+          for raw in open(sp, encoding="utf-8").read().splitlines():
+              if not raw.strip() or raw.strip().startswith("#"): continue
+              m = LINE.match(raw)
+              meta, txt = (m.group(1) or ""), m.group(2)
+              parts = re.split(r"[\u061b;]", meta, maxsplit=1)
+              spk = parts[0].strip() or "-"; tone = parts[1].strip() if len(parts) > 1 else ""
+              lines.append({"n": len(lines) + 1, "speaker": spk, "tone": tone, "text": txt})
+          if not lines: tg("❌ متن خالی است."); sys.exit(1)
+
+          mp = f"{D}/manifest.json"
+          man = json.load(open(mp)) if os.path.isfile(mp) else {}
+
+          def hsh(l): return hashlib.sha1("|".join([MODEL_ID, VOICE, l["tone"], l["text"]]).encode()).hexdigest()[:16]
+
+          def api(shape, l):
+              url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL_ID}:generateContent"
+              if shape == "B":
+                  part = {"text": l["text"]}
+                  if l["tone"]: part["speechMetadata"] = {"style": l["tone"]}
+                  body = {"contents": [{"role": "user", "parts": [part]}],
+                          "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {"voice": VOICE}}}}
+              else:
+                  t = (f"Say in this style ({l['tone']}): " if l["tone"] else "Say: ") + l["text"]
+                  body = {"contents": [{"role": "user", "parts": [{"text": t}]}],
+                          "generationConfig": {"responseModalities": ["AUDIO"],
+                          "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": VOICE}}}}}
+              req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                           headers={"Content-Type": "application/json", "x-goog-api-key": GKEY})
+              try:
+                  with urllib.request.urlopen(req, timeout=180) as r: return r.status, json.loads(r.read())
+              except urllib.error.HTTPError as e:
+                  try: j = json.loads(e.read())
+                  except Exception: j = {}
+                  return e.code, j
+
+          def pcm_of(j):
+              for c in j.get("candidates", []):
+                  for p in c.get("content", {}).get("parts", []):
+                      d = p.get("inlineData") or p.get("inline_data")
+                      if d and d.get("data"):
+                          mt = d.get("mimeType") or d.get("mime_type") or ""
+                          m = re.search(r"rate=(\d+)", mt)
+                          return base64.b64decode(d["data"]), int(m.group(1)) if m else 24000
+              return None, 0
+
+          os.makedirs(D, exist_ok=True)
+          shape = "B"; made = 0; skipped = 0; fail = []; stop = ""; last = 0
+          for l in lines:
+              key = f"{l['n']:02d}"; wp = f"{D}/{key}.wav"; h = hsh(l)
+              if os.path.isfile(wp) and man.get(key, {}).get("h") == h:
+                  skipped += 1; continue
+              wait = 21 - (time.time() - last)
+              if wait > 0 and last: time.sleep(wait)
+              st = 0; j = {}
+              for attempt in range(3):
+                  last = time.time()
+                  st, j = api(shape, l)
+                  if st == 400 and shape == "B" and made == 0 and attempt == 0:
+                      st2, j2 = api("A", l)
+                      if st2 == 200: shape = "A"; st, j = st2, j2
+                      else: tg(f"⚠️ فرمت درخواست رد شد (B: 400, A: {st2}). پیام API: " + str(j2.get('error', {}).get('message', j.get('error', {}).get('message', '')))[:300])
+                  if st != 429: break
+                  print("429, waiting")
+                  time.sleep(30)
+              print(f"line {key}: http {st}")
+              if st == 429: stop = "سهمیه‌ی این مدل تمام شد (۱۰ درخواست در روز، یا ۳ در دقیقه)."; break
+              pcm, rate = pcm_of(j) if st == 200 else (None, 0)
+              if not pcm:
+                  fail.append(key)
+                  if st != 200: tg(f"⚠️ خط {key}: خطای {st}: " + str(j.get('error', {}).get('message', ''))[:300])
+                  continue
+              with wave.open(wp, "wb") as w:
+                  w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm)
+              man[key] = {"h": h, "sec": round(len(pcm) / 2 / rate, 2), "model": MODEL_ID, "voice": VOICE}
+              made += 1
+          json.dump(man, open(mp, "w"), indent=1)
+
+          done = [l for l in lines if os.path.isfile(f"{D}/{l['n']:02d}.wav") and man.get(f"{l['n']:02d}", {}).get("h") == hsh(l)]
+          lj = [{"id": f"{l['n']:02d}", "speaker": l["speaker"], "tone": l["tone"], "text": l["text"], "sec": man[f"{l['n']:02d}"]["sec"]} for l in done]
+          json.dump(lj, open(f"{D}/lines.json", "w"), ensure_ascii=False, indent=1)
+
+          subprocess.run("git config user.name motion-bot && git config user.email motion-bot@users.noreply.github.com && git add -A episodes && (git commit -q -m 'tts lines' || true) && git push -q", shell=True, check=False)
+
+          if done:
+              frames = b""; rate0 = 24000
+              for l in done:
+                  with wave.open(f"{D}/{l['n']:02d}.wav") as w:
+                      rate0 = w.getframerate(); frames += w.readframes(w.getnframes()) + b"\x00\x00" * int(rate0 * 0.6)
+              with wave.open("/tmp/all.wav", "wb") as w:
+                  w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate0); w.writeframes(frames)
+              subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "/tmp/all.wav", "-c:a", "aac", "-b:a", "160k", "/tmp/all.m4a"], check=False)
+              if os.path.isfile("/tmp/all.m4a"):
+                  tg_file("sendAudio", "audio", "/tmp/all.m4a", f"{EP}: همه‌ی خط‌ها پشت‌سر هم (فقط برای شنیدن)", ("-F", f"title={EP}"))
+              zp = f"/tmp/tts_{EP}.zip"
+              with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
+                  for l in done: z.write(f"{D}/{l['n']:02d}.wav", f"{l['n']:02d}.wav")
+                  z.write(f"{D}/lines.json", "lines.json")
+              tg_file("sendDocument", "document", zp, f"tts_{EP}.zip (wav + lines.json)")
+          msg = f"✅ صدای {len(done)} از {len(lines)} خط آماده است (جدید {made}، از قبل {skipped}). مدل: {MODEL_ID}، صدا: {VOICE}"
+          if fail: msg += "\nناموفق: " + ", ".join(fail)
+          if stop: msg += "\n⏸ " + stop + f"\nبعد از ریست سهمیه دوباره /tts {EP} بزن (خط‌های ساخته‌شده دوباره ساخته نمی‌شوند)، یا مدل دیگر: /tts {EP} model=lite"
+          tg(msg)
+          PY
+          python3 /tmp/tts.py
