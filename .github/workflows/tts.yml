@@ -1,4 +1,4 @@
-# tts.yml  VERSION v7: Gemini TTS voice lines -> PRIVATE repo (episodes/<ep>/tts/) + Telegram. No text or audio in public logs.
+# tts.yml  VERSION v8: Gemini TTS voice lines -> PRIVATE repo (episodes/<ep>/tts/) + Telegram. No text or audio in public logs.
 name: TTS
 
 on:
@@ -11,7 +11,7 @@ on:
         description: "flash | lite | or a full model id"
         default: "flash"
       voice:
-        description: "default Gemini voice name (empty = Kore)"
+        description: "default Gemini voice name (empty = Enceladus)"
         default: ""
       voices:
         description: "script mode: speaker:Voice,... ; demo mode: Voice,Voice,..."
@@ -96,7 +96,7 @@ jobs:
               with wave.open(path, "wb") as w:
                   w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm)
 
-          EP = os.environ["EP"]; MODEL = os.environ.get("MODEL") or "flash"; VOICE = os.environ.get("VOICE") or "Kore"
+          EP = os.environ["EP"]; MODEL = os.environ.get("MODEL") or "flash"; VOICE = os.environ.get("VOICE") or "Enceladus"
           GKEY = os.environ.get("GKEY", ""); TOKEN = os.environ["TOKEN"]; CHAT = os.environ["CHAT"]
           if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", EP): sys.exit("bad episode")
           if not re.fullmatch(r"[A-Za-z0-9._-]{1,60}", MODEL): sys.exit("bad model")
