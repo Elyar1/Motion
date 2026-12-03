@@ -1,4 +1,4 @@
-# tts.yml  VERSION v6: Gemini TTS voice lines -> PRIVATE repo (episodes/<ep>/tts/) + Telegram. No text or audio in public logs.
+# tts.yml  VERSION v7: Gemini TTS voice lines -> PRIVATE repo (episodes/<ep>/tts/) + Telegram. No text or audio in public logs.
 name: TTS
 
 on:
@@ -199,8 +199,8 @@ jobs:
                       st2, j2 = api("A", l)
                       if st2 == 200: shape = "A"; st, j = st2, j2
                       else: tg(f"⚠️ فرمت درخواست رد شد (B: 400, A: {st2}). پیام API: " + str(j2.get('error', {}).get('message', j.get('error', {}).get('message', '')))[:300])
-                  if st != 429: break
-                  print("429, waiting")
+                  if st not in (429, 500, 502, 503, 504): break
+                  print(f"http {st}, waiting")
                   time.sleep(30)
               print(f"line {key}: http {st}")
               if st == 429: stop = "سهمیه‌ی این مدل تمام شد (۱۰ درخواست در روز، یا ۳ در دقیقه)."; break
