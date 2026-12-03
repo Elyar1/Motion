@@ -7,7 +7,7 @@ const MODELS = {
   "groq-gpt-oss": { provider: "openai", base: "https://api.groq.com/openai/v1", keyName: "GROQ_API_KEY", id: "openai/gpt-oss-120b", label: "Groq GPT-OSS 120B", limit: 1000 },
   "openrouter-free": { provider: "openai", base: "https://openrouter.ai/api/v1", keyName: "OPENROUTER_API_KEY", id: "google/gemma-4-31b-it:free", label: "OpenRouter (Gemma رایگان)", limit: 50 },
 };
-const VERSION = "2026-12-03-a";
+const VERSION = "2026-12-03-b";
 const DEFAULT_MODEL = "g:gemini-3.5-flash-lite";
 const FALLBACK_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"];
 
@@ -659,24 +659,41 @@ async function handle(update, env) {
 }
 
 async function onTts(env, chatId, text) {
+  const USAGE = "مثال:\n/tts ep3 voices=راوی:Charon,علی:Puck\n(راوی؛ آروم) متن خط اول\n(علی؛ تند) متن خط دوم\n\n/tts test voice=Kore ← یک خط تست\n/tts demo Charon,Puck,Orus ← شنیدن چند صدا (حداکثر ۱۰)\n/tts ep3 ← ادامه با همان متن و تنظیمات قبلی\nگزینه‌ها: model=flash|lite  voice=Kore  voices=گوینده:صدا,... (بدون فاصله)";
   const body = text.replace(/^\/tts(@\S+)?/i, "");
   const nl = body.indexOf("\n");
   const head = (nl < 0 ? body : body.slice(0, nl)).trim().split(/\s+/).filter(Boolean);
   let script = nl < 0 ? "" : body.slice(nl + 1).trim();
-  let ep = null, model = "flash", voice = "", test = false;
-  for (const t of head) {
+  let ep = null, model = null, voice = null, voices = null, test = false, demo = null;
+  for (let i = 0; i < head.length; i++) {
+    const t = head[i];
     if (t.toLowerCase() === "test") test = true;
+    else if (t.toLowerCase() === "demo") { demo = head[++i] || ""; }
     else if (/^model=/i.test(t)) model = t.slice(6);
     else if (/^voice=/i.test(t)) voice = t.slice(6);
+    else if (/^voices=/i.test(t)) voices = t.slice(7);
     else if (!ep && EP_RE.test(t)) ep = t;
-    else return send(env, chatId, "⚠️ نامفهوم: " + t + "\n\nمثال:\n/tts ep3\n(راوی؛ آروم) متن خط اول\n(راوی؛ تند) متن خط دوم\n\n/tts test ← یک خط تست\n/tts ep3 ← ادامه با همان متن قبلی\nگزینه‌ها: model=flash|lite  voice=Kore");
+    else return send(env, chatId, "⚠️ نامفهوم: " + t + "\n\n" + USAGE);
   }
-  if (!/^[A-Za-z0-9._-]{1,60}$/.test(model)) return send(env, chatId, "⚠️ اسم مدل درست نیست.");
+  if (model && !/^[A-Za-z0-9._-]{1,60}$/.test(model)) return send(env, chatId, "⚠️ اسم مدل درست نیست.");
   if (voice && !/^[A-Za-z]{2,30}$/.test(voice)) return send(env, chatId, "⚠️ اسم صدا درست نیست (فقط حرف انگلیسی).");
+  const PAIR = "[^\\s:,=]{1,30}:[A-Za-z]{2,30}";
+  if (voices && !new RegExp(`^${PAIR}(,${PAIR}){0,9}$`).test(voices)) return send(env, chatId, "⚠️ voices درست نیست. مثال: voices=راوی:Charon,علی:Puck (بدون فاصله)");
+  if (demo !== null) {
+    if (!/^[A-Za-z]{2,30}(,[A-Za-z]{2,30}){0,9}$/.test(demo)) return send(env, chatId, "⚠️ فهرست صدا درست نیست. مثال: /tts demo Charon,Puck,Orus (حداکثر ۱۰، بدون فاصله)");
+    const m = model || "flash";
+    await dispatchWorkflow(env, "tts.yml", { episode: "_demo", model: m, voice: "", voices: demo, mode: "demo" });
+    const k = demo.split(",").length;
+    return send(env, chatId, `🎧 ساخت نمونه‌ی ${k} صدا شروع شد (مدل ${m}؛ ${k} درخواست از سهمیه‌ی روزانه).\nیک فایل صوتی می‌آید که صداها به همین ترتیب پشت‌سر هم‌اند:\n${demo.split(",").map((v, i) => `${i + 1}. ${v}`).join("\n")}`);
+  }
   if (test) {
     ep = "_tts_test";
     script = "(راوی؛ آروم) سلام. این یه تست صداست. ساعت چهاره، درو باز نکن.";
   } else if (!ep) ep = await lastEpisode(env);
+  const prev = test ? {} : JSON.parse((await env.KV.get("tts:" + ep)) || "{}");
+  model = model || prev.model || "flash";
+  voice = voice !== null ? voice : prev.voice || "";
+  voices = voices !== null ? voices : prev.voices || "";
   let n = 0;
   if (script) {
     if (script.length > 3500) return send(env, chatId, "⚠️ متن بیشتر از ۳۵۰۰ حرفه. دو بخش کن.");
@@ -684,12 +701,15 @@ async function onTts(env, chatId, text) {
     if (n > 40) return send(env, chatId, "⚠️ بیشتر از ۴۰ خط نمی‌شود.");
     await githubPut(env, `episodes/${ep}/tts/script.txt`, toB64(new TextEncoder().encode(script)), "tts script", assetsRepo(env));
   }
-  await dispatchWorkflow(env, "tts.yml", { episode: ep, model, voice });
-  if (!test) await env.KV.put("last_ep", ep);
+  await dispatchWorkflow(env, "tts.yml", { episode: ep, model, voice, voices, mode: "script" });
+  if (!test) {
+    await env.KV.put("last_ep", ep);
+    await env.KV.put("tts:" + ep, JSON.stringify({ model, voice, voices }));
+  }
   const lines = [
     "🎙 ساخت صدا شروع شد",
     `قسمت: ${ep}` + (n ? ` · ${n} خط` : " · با متن قبلی"),
-    `مدل: ${model}` + (voice ? ` · صدا: ${voice}` : ""),
+    `مدل: ${model} · صدای پیش‌فرض: ${voice || "Kore"}` + (voices ? `\nگوینده‌ها: ${voices}` : ""),
     "سقف رایگان: ۳ درخواست در دقیقه و ۱۰ در روز برای هر مدل؛ بین خط‌ها حدود ۲۱ ثانیه صبر می‌کند.",
   ];
   if (n > 10) lines.push("متن بیشتر از ۱۰ خطه؛ وسطش به سقف می‌خورد. بعداً /tts " + ep + " بزن تا ادامه بدهد.");
@@ -715,7 +735,7 @@ async function onCommand(env, chatId, st, cmd, text) {
         "/go canvas master ← مستر باکیفیت توی گیت‌هاب private + پیش‌نمایش توی تلگرام",
         "/go canvas split ← تکه‌های ۴۵ مگی (با ZArchiver یا 7-Zip بازشون کن)",
         "/go remotion ← رندر Remotion مثل قبل",
-        "/tts ep3 + متن خط‌ها ← ساخت صدا با Gemini TTS (/tts test برای تست)",
+        "/tts ep3 + متن خط‌ها ← ساخت صدا با Gemini TTS (/tts test تست، /tts demo Charon,Puck شنیدن صداها)",
         "/quality ← دکمه‌های crf و سقف بیت‌ریت (ذخیره می‌شه)",
         "/assets ep1v2 ← فایل‌های صوتی ذخیره‌شده‌ی اون قسمت",
         "/rmpublic chalk ← پاک‌کردن پوشه‌ی قدیمی موتور از ریپوی public (بعد از مهاجرت)",
