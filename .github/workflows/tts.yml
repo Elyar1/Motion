@@ -1,4 +1,4 @@
-# tts.yml  VERSION v2: Gemini TTS voice lines -> PRIVATE repo (episodes/<ep>/tts/) + Telegram. No text or audio in public logs.
+# tts.yml  VERSION v3: Gemini TTS voice lines -> PRIVATE repo (episodes/<ep>/tts/) + Telegram. No text or audio in public logs.
 name: TTS
 
 on:
@@ -32,6 +32,8 @@ jobs:
           repository: ${{ github.repository_owner }}/motion-assets
           token: ${{ secrets.ASSETS_WRITE_TOKEN }}
           path: priv
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - name: Make voice lines
         working-directory: priv
         env:
@@ -161,7 +163,7 @@ jobs:
                       rate0 = w.getframerate(); frames += w.readframes(w.getnframes()) + b"\x00\x00" * int(rate0 * 0.6)
               with wave.open("/tmp/all.wav", "wb") as w:
                   w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate0); w.writeframes(frames)
-              subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "/tmp/all.wav", "-c:a", "aac", "-b:a", "160k", "/tmp/all.m4a"], check=False)
+              if shutil.which("ffmpeg"): subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "/tmp/all.wav", "-c:a", "aac", "-b:a", "160k", "/tmp/all.m4a"], check=False)
               if os.path.isfile("/tmp/all.m4a"):
                   tg_file("sendAudio", "audio", "/tmp/all.m4a", f"{EP}: همه‌ی خط‌ها پشت‌سر هم (فقط برای شنیدن)", ("-F", f"title={EP}"))
               zp = f"/tmp/tts_{EP}.zip"
