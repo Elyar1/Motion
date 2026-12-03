@@ -7,7 +7,7 @@ const MODELS = {
   "groq-gpt-oss": { provider: "openai", base: "https://api.groq.com/openai/v1", keyName: "GROQ_API_KEY", id: "openai/gpt-oss-120b", label: "Groq GPT-OSS 120B", limit: 1000 },
   "openrouter-free": { provider: "openai", base: "https://openrouter.ai/api/v1", keyName: "OPENROUTER_API_KEY", id: "google/gemma-4-31b-it:free", label: "OpenRouter (Gemma رایگان)", limit: 50 },
 };
-const VERSION = "2026-12-03-b";
+const VERSION = "2026-12-04-a";
 const DEFAULT_MODEL = "g:gemini-3.5-flash-lite";
 const FALLBACK_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"];
 
@@ -659,7 +659,7 @@ async function handle(update, env) {
 }
 
 async function onTts(env, chatId, text) {
-  const USAGE = "مثال:\n/tts ep3 voices=راوی:Charon,علی:Puck\n(راوی؛ آروم) متن خط اول\n(علی؛ تند) متن خط دوم\n\n/tts test voice=Kore ← یک خط تست\n/tts demo Charon,Puck,Orus ← شنیدن چند صدا (حداکثر ۱۰)\n/tts ep3 ← ادامه با همان متن و تنظیمات قبلی\nگزینه‌ها: model=flash|lite  voice=Kore  voices=گوینده:صدا,... (بدون فاصله)";
+  const USAGE = "مثال:\n/tts ep3 voices=راوی:Charon,علی:Puck\n(راوی؛ آروم) متن خط اول\n(علی؛ تند) متن خط دوم\n\n/tts test voice=Enceladus ← یک خط تست\n/tts demo Charon,Puck,Orus ← شنیدن چند صدا (حداکثر ۱۰)\n/tts ep3 ← ادامه با همان متن و تنظیمات قبلی\nگزینه‌ها: model=flash|lite  voice=Enceladus  voices=گوینده:صدا,... (بدون فاصله)";
   const body = text.replace(/^\/tts(@\S+)?/i, "");
   const nl = body.indexOf("\n");
   const head = (nl < 0 ? body : body.slice(0, nl)).trim().split(/\s+/).filter(Boolean);
@@ -709,7 +709,7 @@ async function onTts(env, chatId, text) {
   const lines = [
     "🎙 ساخت صدا شروع شد",
     `قسمت: ${ep}` + (n ? ` · ${n} خط` : " · با متن قبلی"),
-    `مدل: ${model} · صدای پیش‌فرض: ${voice || "Kore"}` + (voices ? `\nگوینده‌ها: ${voices}` : ""),
+    `مدل: ${model} · صدای پیش‌فرض: ${voice || "Enceladus"}` + (voices ? `\nگوینده‌ها: ${voices}` : ""),
     "سقف رایگان: ۳ درخواست در دقیقه و ۱۰ در روز برای هر مدل؛ بین خط‌ها حدود ۲۱ ثانیه صبر می‌کند.",
   ];
   if (n > 10) lines.push("متن بیشتر از ۱۰ خطه؛ وسطش به سقف می‌خورد. بعداً /tts " + ep + " بزن تا ادامه بدهد.");
