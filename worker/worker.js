@@ -7,7 +7,7 @@ const MODELS = {
   "groq-gpt-oss": { provider: "openai", base: "https://api.groq.com/openai/v1", keyName: "GROQ_API_KEY", id: "openai/gpt-oss-120b", label: "Groq GPT-OSS 120B", limit: 1000 },
   "openrouter-free": { provider: "openai", base: "https://openrouter.ai/api/v1", keyName: "OPENROUTER_API_KEY", id: "google/gemma-4-31b-it:free", label: "OpenRouter (Gemma رایگان)", limit: 50 },
 };
-const VERSION = "2026-11-23-a";
+const VERSION = "2026-12-03-a";
 const DEFAULT_MODEL = "g:gemini-3.5-flash-lite";
 const FALLBACK_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"];
 
@@ -658,6 +658,45 @@ async function handle(update, env) {
   }
 }
 
+async function onTts(env, chatId, text) {
+  const body = text.replace(/^\/tts(@\S+)?/i, "");
+  const nl = body.indexOf("\n");
+  const head = (nl < 0 ? body : body.slice(0, nl)).trim().split(/\s+/).filter(Boolean);
+  let script = nl < 0 ? "" : body.slice(nl + 1).trim();
+  let ep = null, model = "flash", voice = "", test = false;
+  for (const t of head) {
+    if (t.toLowerCase() === "test") test = true;
+    else if (/^model=/i.test(t)) model = t.slice(6);
+    else if (/^voice=/i.test(t)) voice = t.slice(6);
+    else if (!ep && EP_RE.test(t)) ep = t;
+    else return send(env, chatId, "⚠️ نامفهوم: " + t + "\n\nمثال:\n/tts ep3\n(راوی؛ آروم) متن خط اول\n(راوی؛ تند) متن خط دوم\n\n/tts test ← یک خط تست\n/tts ep3 ← ادامه با همان متن قبلی\nگزینه‌ها: model=flash|lite  voice=Kore");
+  }
+  if (!/^[A-Za-z0-9._-]{1,60}$/.test(model)) return send(env, chatId, "⚠️ اسم مدل درست نیست.");
+  if (voice && !/^[A-Za-z]{2,30}$/.test(voice)) return send(env, chatId, "⚠️ اسم صدا درست نیست (فقط حرف انگلیسی).");
+  if (test) {
+    ep = "_tts_test";
+    script = "(راوی؛ آروم) سلام. این یه تست صداست. ساعت چهاره، درو باز نکن.";
+  } else if (!ep) ep = await lastEpisode(env);
+  let n = 0;
+  if (script) {
+    if (script.length > 3500) return send(env, chatId, "⚠️ متن بیشتر از ۳۵۰۰ حرفه. دو بخش کن.");
+    n = script.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#")).length;
+    if (n > 40) return send(env, chatId, "⚠️ بیشتر از ۴۰ خط نمی‌شود.");
+    await githubPut(env, `episodes/${ep}/tts/script.txt`, toB64(new TextEncoder().encode(script)), "tts script", assetsRepo(env));
+  }
+  await dispatchWorkflow(env, "tts.yml", { episode: ep, model, voice });
+  if (!test) await env.KV.put("last_ep", ep);
+  const lines = [
+    "🎙 ساخت صدا شروع شد",
+    `قسمت: ${ep}` + (n ? ` · ${n} خط` : " · با متن قبلی"),
+    `مدل: ${model}` + (voice ? ` · صدا: ${voice}` : ""),
+    "سقف رایگان: ۳ درخواست در دقیقه و ۱۰ در روز برای هر مدل؛ بین خط‌ها حدود ۲۱ ثانیه صبر می‌کند.",
+  ];
+  if (n > 10) lines.push("متن بیشتر از ۱۰ خطه؛ وسطش به سقف می‌خورد. بعداً /tts " + ep + " بزن تا ادامه بدهد.");
+  lines.push("فایل‌ها توی ریپوی private می‌مانند و اینجا می‌آیند.");
+  return send(env, chatId, lines.join("\n"));
+}
+
 async function onCommand(env, chatId, st, cmd, text) {
   if (cmd === "/start" || cmd === "/help") {
     return send(
@@ -676,6 +715,7 @@ async function onCommand(env, chatId, st, cmd, text) {
         "/go canvas master ← مستر باکیفیت توی گیت‌هاب private + پیش‌نمایش توی تلگرام",
         "/go canvas split ← تکه‌های ۴۵ مگی (با ZArchiver یا 7-Zip بازشون کن)",
         "/go remotion ← رندر Remotion مثل قبل",
+        "/tts ep3 + متن خط‌ها ← ساخت صدا با Gemini TTS (/tts test برای تست)",
         "/quality ← دکمه‌های crf و سقف بیت‌ریت (ذخیره می‌شه)",
         "/assets ep1v2 ← فایل‌های صوتی ذخیره‌شده‌ی اون قسمت",
         "/rmpublic chalk ← پاک‌کردن پوشه‌ی قدیمی موتور از ریپوی public (بعد از مهاجرت)",
@@ -816,6 +856,7 @@ async function onCommand(env, chatId, st, cmd, text) {
     if (engine === "canvas" || engine === "chalk") return runCanvas(env, chatId, args.slice(1));
     return send(env, chatId, "موتور ناشناخته. /go remotion یا /go canvas");
   }
+  if (cmd === "/tts") return onTts(env, chatId, text);
   if (cmd === "/cleanlogs") return cleanLogs(env, chatId);
   if (cmd === "/rmpublic") return rmPublic(env, chatId, text.trim().split(/\s+/)[1]);
   if (cmd === "/assets") {
