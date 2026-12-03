@@ -1,4 +1,4 @@
-# tts.yml  VERSION v3: Gemini TTS voice lines -> PRIVATE repo (episodes/<ep>/tts/) + Telegram. No text or audio in public logs.
+# tts.yml  VERSION v4: Gemini TTS voice lines -> PRIVATE repo (episodes/<ep>/tts/) + Telegram. No text or audio in public logs.
 name: TTS
 
 on:
@@ -47,7 +47,35 @@ jobs:
           set +x
           cat > /tmp/tts.py <<'PY'
           import os, re, sys, json, time, base64, hashlib, subprocess, wave, shutil, zipfile
-          import urllib.request, urllib.error
+          import urllib.request, urllib.error, array, math
+
+          def trim_tail(pcm, rate):
+              """Cut the loud noise burst some TTS outputs append after a short silence. Returns (pcm, cut_ms)."""
+              a = array.array("h"); a.frombytes(pcm)
+              win = int(rate * 0.02); n = len(a) // win
+              if n < 20: return pcm, 0
+              rms = [math.sqrt(sum(x * x for x in a[i*win:(i+1)*win]) / win) for i in range(n)]
+              lo = max(0, n - 40)                       # look at the last 0.8 s
+              i = n; run_end = None
+              while i > lo:                             # last run of >=3 quiet windows (>= 60 ms)
+                  if rms[i-1] < 400:
+                      e = i
+                      while i > lo and rms[i-1] < 400: i -= 1
+                      if e - i >= 3: run_end, run_start = e, i; break
+                  else: i -= 1
+              if run_end is None or run_end >= n: return pcm, 0
+              tail = a[run_end*win:]
+              if (n - run_end) * 0.02 > 0.5: return pcm, 0
+              trms = math.sqrt(sum(x * x for x in tail) / len(tail))
+              if trms < 5000 or max(abs(x) for x in tail) < 30000: return pcm, 0
+              end = (run_start + 3) * win               # keep ~60 ms of the silence
+              out = a[:end]; f = int(rate * 0.015)
+              for k in range(f): out[end - f + k] = int(out[end - f + k] * (1 - k / f))
+              return out.tobytes(), round((len(a) - end) / rate * 1000)
+
+          def write_wav(path, pcm, rate):
+              with wave.open(path, "wb") as w:
+                  w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm)
 
           EP = os.environ["EP"]; MODEL = os.environ.get("MODEL") or "flash"; VOICE = os.environ.get("VOICE") or "Kore"
           GKEY = os.environ.get("GKEY", ""); TOKEN = os.environ["TOKEN"]; CHAT = os.environ["CHAT"]
@@ -123,6 +151,10 @@ jobs:
           for l in lines:
               key = f"{l['n']:02d}"; wp = f"{D}/{key}.wav"; h = hsh(l)
               if os.path.isfile(wp) and man.get(key, {}).get("h") == h:
+                  with wave.open(wp) as w0: r0 = w0.getframerate(); p0 = w0.readframes(w0.getnframes())
+                  p1, c1 = trim_tail(p0, r0)
+                  if c1:
+                      write_wav(wp, p1, r0); man[key]["sec"] = round(len(p1) / 2 / r0, 2); print(f"line {key}: trimmed old tail {c1} ms")
                   skipped += 1; continue
               wait = 21 - (time.time() - last)
               if wait > 0 and last: time.sleep(wait)
@@ -144,8 +176,9 @@ jobs:
                   fail.append(key)
                   if st != 200: tg(f"⚠️ خط {key}: خطای {st}: " + str(j.get('error', {}).get('message', ''))[:300])
                   continue
-              with wave.open(wp, "wb") as w:
-                  w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm)
+              pcm, c2 = trim_tail(pcm, rate)
+              if c2: print(f"line {key}: trimmed tail {c2} ms")
+              write_wav(wp, pcm, rate)
               man[key] = {"h": h, "sec": round(len(pcm) / 2 / rate, 2), "model": MODEL_ID, "voice": VOICE}
               made += 1
           json.dump(man, open(mp, "w"), indent=1)
