@@ -7,7 +7,7 @@ const MODELS = {
   "groq-gpt-oss": { provider: "openai", base: "https://api.groq.com/openai/v1", keyName: "GROQ_API_KEY", id: "openai/gpt-oss-120b", label: "Groq GPT-OSS 120B", limit: 1000 },
   "openrouter-free": { provider: "openai", base: "https://openrouter.ai/api/v1", keyName: "OPENROUTER_API_KEY", id: "google/gemma-4-31b-it:free", label: "OpenRouter (Gemma رایگان)", limit: 50 },
 };
-const VERSION = "2026-12-04-a";
+const VERSION = "2026-12-04-b";
 const DEFAULT_MODEL = "g:gemini-3.5-flash-lite";
 const FALLBACK_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"];
 
@@ -712,7 +712,7 @@ async function onTts(env, chatId, text) {
     `مدل: ${model} · صدای پیش‌فرض: ${voice || "Enceladus"}` + (voices ? `\nگوینده‌ها: ${voices}` : ""),
     "سقف رایگان: ۳ درخواست در دقیقه و ۱۰ در روز برای هر مدل؛ بین خط‌ها حدود ۲۱ ثانیه صبر می‌کند.",
   ];
-  if (n > 10) lines.push("متن بیشتر از ۱۰ خطه؛ وسطش به سقف می‌خورد. بعداً /tts " + ep + " بزن تا ادامه بدهد.");
+  if (n > 10) lines.push("متن بیشتر از ۱۰ خطه؛ وسطش به سقف روزانه می‌خورد. بعد از ریست سهمیه (نیمه‌شب Pacific) خودکار ادامه می‌دهد.");
   lines.push("فایل‌ها توی ریپوی private می‌مانند و اینجا می‌آیند.");
   return send(env, chatId, lines.join("\n"));
 }
