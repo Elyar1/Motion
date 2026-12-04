@@ -1,7 +1,10 @@
-# tts.yml  VERSION v8: Gemini TTS voice lines -> PRIVATE repo (episodes/<ep>/tts/) + Telegram. No text or audio in public logs.
+# tts.yml  VERSION v9: Gemini TTS voice lines -> PRIVATE repo (episodes/<ep>/tts/) + Telegram. No text or audio in public logs.
 name: TTS
 
 on:
+  schedule:
+    - cron: "10 7 * * *"
+    - cron: "10 8 * * *"
   workflow_dispatch:
     inputs:
       episode:
@@ -48,6 +51,7 @@ jobs:
           VOICE: ${{ inputs.voice }}
           VOICES: ${{ inputs.voices }}
           MODE: ${{ inputs.mode }}
+          EVENT: ${{ github.event_name }}
           GKEY: ${{ secrets.GEMINI_API_KEY }}
           TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -92,6 +96,15 @@ jobs:
                   off += 8 + sz + (sz & 1)
               return raw, rate, False
 
+          from zoneinfo import ZoneInfo
+          from datetime import datetime, timedelta
+          def reset_text():
+              """Daily free quota (RPD) resets at midnight Pacific time; show it in Tehran time."""
+              la = ZoneInfo("America/Los_Angeles"); th = ZoneInfo("Asia/Tehran")
+              nxt = (datetime.now(la) + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+              t = nxt.astimezone(th)
+              return ("امروز" if t.date() == datetime.now(th).date() else "فردا") + " ساعت " + t.strftime("%H:%M") + " به وقت تهران"
+
           def write_wav(path, pcm, rate):
               with wave.open(path, "wb") as w:
                   w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm)
@@ -122,6 +135,7 @@ jobs:
 
           if not GKEY:
               tg("❌ سکرت GEMINI_API_KEY توی GitHub (ریپوی Motion ← Settings ← Secrets ← Actions) ساخته نشده."); sys.exit(1)
+          if os.environ.get("EVENT") == "schedule": tg(f"⏰ سهمیه ریست شد؛ ادامه‌ی خودکار ساخت صدای {EP}…")
           sp = f"{D}/script.txt"
           if MODE == "script" and not os.path.isfile(sp):
               tg(f"❌ متن این قسمت پیدا نشد ({sp}). /tts {EP} را همراه متن بفرست."); sys.exit(1)
@@ -199,6 +213,7 @@ jobs:
                       st2, j2 = api("A", l)
                       if st2 == 200: shape = "A"; st, j = st2, j2
                       else: tg(f"⚠️ فرمت درخواست رد شد (B: 400, A: {st2}). پیام API: " + str(j2.get('error', {}).get('message', j.get('error', {}).get('message', '')))[:300])
+                  if st == 429 and re.search(r"per.?day", json.dumps(j), re.I): break
                   if st not in (429, 500, 502, 503, 504): break
                   print(f"http {st}, waiting")
                   time.sleep(30)
@@ -220,6 +235,11 @@ jobs:
           lj = [{"id": f"{l['n']:02d}", "speaker": l["speaker"], "tone": l["tone"], "text": l["text"], "voice": l["voice"], "sec": man[f"{l['n']:02d}"]["sec"]} for l in done]
           json.dump(lj, open(f"{D}/lines.json", "w"), ensure_ascii=False, indent=1)
 
+          pp = f"{D}/pending.json"
+          if stop and MODE == "script":
+              json.dump({"model": MODEL, "voice": VOICE, "voices": VOICES}, open(pp, "w"), ensure_ascii=False)
+          elif os.path.isfile(pp): os.remove(pp)
+
           subprocess.run("git config user.name motion-bot && git config user.email motion-bot@users.noreply.github.com && git add -A episodes && (git commit -q -m 'tts lines' || true) && git push -q", shell=True, check=False)
 
           if done:
@@ -232,7 +252,7 @@ jobs:
               if shutil.which("ffmpeg"): subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "/tmp/all.wav", "-c:a", "aac", "-b:a", "160k", "/tmp/all.m4a"], check=False)
               if os.path.isfile("/tmp/all.m4a"):
                   tg_file("sendAudio", "audio", "/tmp/all.m4a", ("صداها به این ترتیب: " + " | ".join(f"{l['n']}.{l['voice']}" for l in done)) if MODE == "demo" else f"{EP}: همه‌ی خط‌ها پشت‌سر هم (فقط برای شنیدن)", ("-F", f"title={EP}"))
-              if MODE == "script":
+              if MODE == "script" and not stop:
                   zp = f"/tmp/tts_{EP}.zip"
                   with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
                       for l in done: z.write(f"{D}/{l['n']:02d}.wav", f"{l['n']:02d}.wav")
@@ -240,7 +260,21 @@ jobs:
                   tg_file("sendDocument", "document", zp, f"tts_{EP}.zip (wav + lines.json)")
           msg = f"✅ صدای {len(done)} از {len(lines)} خط آماده است (جدید {made}، از قبل {skipped}). مدل: {MODEL_ID}، صدا: {VOICE}" + ("\nگوینده‌ها: " + ", ".join(f"{k}:{v}" for k, v in VMAP.items()) if VMAP else "")
           if fail: msg += "\nناموفق: " + ", ".join(fail)
-          if stop: msg += "\n⏸ " + stop + f"\nبعد از ریست سهمیه دوباره /tts {EP} بزن (خط‌های ساخته‌شده دوباره ساخته نمی‌شوند)، یا مدل دیگر: /tts {EP} model=lite"
-          tg(msg if MODE == "script" else f"🎧 نمونه‌ی {len(done)} صدا آماده است (جدید {made})." + ("\n⏸ " + stop if stop else ""))
+          if stop: msg += "\n⏸ " + stop + f"\nریست سهمیه: {reset_text()}.\nخودکار بعد از ریست ادامه می‌دهد و نتیجه را می‌فرستد؛ لازم نیست دستوری بفرستی. (خط‌های ساخته‌شده دوباره ساخته نمی‌شوند. همین الان با مدل دیگر: /tts {EP} model=lite، که همه‌ی خط‌ها را با آن مدل از نو می‌سازد.)"
+          tg(msg if MODE == "script" else f"🎧 نمونه‌ی {len(done)} صدا آماده است (جدید {made})." + ("\n⏸ " + stop + f"\nریست سهمیه: {reset_text()}." if stop else ""))
           PY
-          python3 /tmp/tts.py
+          if [ "$EVENT" = "schedule" ]; then
+            python3 -c "from zoneinfo import ZoneInfo; from datetime import datetime; import sys; sys.exit(0 if datetime.now(ZoneInfo('America/Los_Angeles')).hour < 3 else 1)" || { echo "not just after Pacific midnight"; exit 0; }
+            for f in episodes/*/tts/pending.json; do
+              [ -f "$f" ] || continue
+              export EP="$(echo "$f" | cut -d/ -f2)"
+              export MODEL="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("model") or "flash")' "$f")"
+              export VOICE="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("voice") or "")' "$f")"
+              export VOICES="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("voices") or "")' "$f")"
+              export MODE=script
+              echo "resume: $EP"
+              python3 /tmp/tts.py || true
+            done
+          else
+            python3 /tmp/tts.py
+          fi
